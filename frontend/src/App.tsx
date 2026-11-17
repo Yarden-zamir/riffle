@@ -751,8 +751,9 @@ function Feed({ owner, profiles, revision, headerSlot, onEdit }: { owner: string
     sourceCount,
   };
 
+  // Below md, main spans the page gutter and pads it back, so its overflow clip leaves room for the edge-to-edge desk.
   return (
-    <main className="overflow-x-hidden text-ink [overflow-anchor:none]">
+    <main className="-mx-1 overflow-x-hidden px-1 text-ink [overflow-anchor:none] sm:-mx-5 sm:px-5 md:mx-0 md:px-0">
 
       <section className={`relative mx-auto grid max-w-7xl gap-3 sm:gap-5 ${wide ? "grid-cols-[330px_minmax(0,1fr)]" : ""}`}>
         {wide ? <ControlPanel {...controlProps} /> : headerSlot ? createPortal(<CompactControls {...controlProps} />, headerSlot) : null}
@@ -776,8 +777,8 @@ function Feed({ owner, profiles, revision, headerSlot, onEdit }: { owner: string
             </div>
           </section> : null}
 
-          {/* Below md, the desk is the page itself: no frame and no title, only the cards. */}
-          <section data-queue="desk" className="px-1 md:rounded md:border-2 md:border-line md:bg-raised md:p-5">
+          {/* Below md, the desk is the page itself: no frame and no title, only cards from edge to edge. It cancels the page gutter. */}
+          <section data-queue="desk" className="-mx-1 sm:-mx-5 md:mx-0 md:rounded md:border-2 md:border-line md:bg-raised md:p-5">
             <QueueHeader count={deskChanges.length} icon={<Newspaper className="h-4 w-4" />} title="The desk" tone="desk">
               {isLoading ? "Load your feed..." : error ? "The feed could not load. Retry above." : sourceCount === 0 ? "Add or enable a source to fill your desk."
                 : deskChanges.length ? `${deskChanges.length} readable ${profileLabel(selectedProfile)} item${deskChanges.length === 1 ? "" : "s"} from the last ${windowLabel(feedWindow)}.`
@@ -826,7 +827,7 @@ function QueueHeader({ children, count, icon, title, tone }: { children?: ReactN
   const muted = tone === "shelf" ? "text-select-fg" : "text-muted";
   const body = tone === "shelf" ? "text-select-fg" : "text-muted";
   // Below md, the desk shows no title: its header is only the empty-desk message.
-  const display = tone === "desk" ? (count ? "hidden md:flex" : "flex py-3 md:py-0") : "flex";
+  const display = tone === "desk" ? (count ? "hidden md:flex" : "flex px-3 py-3 md:p-0") : "flex";
   return (
     <div className={`${display} flex-col gap-3 sm:flex-row sm:items-end sm:justify-between ${count ? "border-b-2 pb-4" : ""} ${tone === "shelf" ? "border-select-fg" : "border-line"}`}>
       <div className={tone === "desk" ? "hidden md:block" : ""}>

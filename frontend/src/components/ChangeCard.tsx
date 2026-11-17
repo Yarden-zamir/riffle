@@ -100,6 +100,9 @@ export function ChangeCard({ change, owner, location, focused, pending, noteDraf
     <article
       {...swipe.handlers}
       className={`change-card group relative overflow-hidden rounded border-2 border-line bg-surface text-ink shadow-hard outline-none ${
+        // Below md, desk cards run from edge to edge, so they keep only top and bottom borders.
+        location === "desk" ? "max-md:rounded-none max-md:border-x-0 max-md:shadow-none" : ""
+      } ${
         focused ? "ring-2 ring-accent ring-offset-2 ring-offset-canvas" : ""
       }`}
       data-change-key={change.change_key}
