@@ -15,5 +15,5 @@ concurrency:
 
 jobs:
   call:
-    uses: Yarden-zamir/kitshn/.github/workflows/kitshn2-deploy.yml@main
+    uses: Yarden-zamir/kitshn/.github/workflows/kitshn-deploy.yml@main
     secrets: inherit
