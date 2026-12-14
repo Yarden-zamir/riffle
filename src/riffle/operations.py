@@ -6,7 +6,7 @@ import asyncio
 import json
 import os
 import sys
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -37,6 +37,12 @@ async def _run(loop: HourlyRefreshLoop, command: str) -> dict:
     return {"ok": False, "error": "Unknown operation"}
 
 
+async def _close(writer: asyncio.StreamWriter) -> None:
+    writer.close()
+    with suppress(OSError):
+        await writer.wait_closed()
+
+
 @asynccontextmanager
 async def serve_operations(loop: HourlyRefreshLoop):
     path = os.environ.get("RIFFLE_OPS_SOCKET")
@@ -46,28 +52,65 @@ async def serve_operations(loop: HourlyRefreshLoop):
 
     import duckdb
 
+    clients: set[asyncio.Task] = set()
+
     async def handle(
         reader: asyncio.StreamReader, writer: asyncio.StreamWriter
     ) -> None:
+        task = asyncio.current_task()
+        assert task is not None
+        clients.add(task)
         try:
-            command = await asyncio.wait_for(reader.readline(), 5)
-            result = await _run(loop, command.decode().strip())
-        except (OSError, ValueError, duckdb.Error):
-            # Never pass a database error, private feed or token to Job output.
-            result = {"ok": False, "error": "Operation failed"}
-        writer.write(json.dumps(result, default=str).encode() + b"\n")
-        writer.close()
+            if not server.is_serving():
+                return
+            try:
+                command = await asyncio.wait_for(reader.readline(), 5)
+                result = await _run(loop, command.decode().strip())
+            except (OSError, ValueError, duckdb.Error):
+                # Never pass a database error, private feed or token to Job output.
+                result = {"ok": False, "error": "Operation failed"}
+            writer.write(json.dumps(result, default=str).encode() + b"\n")
+            await writer.drain()
+        except ConnectionError:
+            pass  # The caller disconnected.
+        finally:
+            clients.discard(task)
+            await _close(writer)
 
-    async with await asyncio.start_unix_server(handle, path, limit=128):
+    server = await asyncio.start_unix_server(
+        handle, path, limit=128, start_serving=False
+    )
+    socket = os.stat(path)
+    try:
         os.chmod(path, 0o600)
+        await server.start_serving()
         yield
+    finally:
+        # On Python 3.12 wait_closed also waits for every accepted connection.
+        server.close()
+        with suppress(FileNotFoundError):
+            if os.path.samestat(socket, os.lstat(path)):
+                os.unlink(path)
+        for task in clients:
+            task.cancel()
+        with suppress(TimeoutError):
+            async with asyncio.timeout(2):
+                await server.wait_closed()
 
 
 async def main() -> int:
-    reader, writer = await asyncio.open_unix_connection(os.environ["RIFFLE_OPS_SOCKET"])
-    writer.write((" ".join(sys.argv[1:]) + "\n").encode())
-    reply = await reader.readline()
-    writer.close()
+    try:
+        reader, writer = await asyncio.open_unix_connection(
+            os.environ["RIFFLE_OPS_SOCKET"]
+        )
+        try:
+            writer.write((" ".join(sys.argv[1:]) + "\n").encode())
+            await writer.drain()
+            reply = await reader.readline()
+        finally:
+            await _close(writer)
+    except OSError:
+        return 1
     if not reply:
         return 1
     print(reply.decode().strip())

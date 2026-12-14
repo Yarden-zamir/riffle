@@ -4,6 +4,7 @@ import asyncio
 import os
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from threading import Event
 from typing import Any
 
 from riffle.models import GenerationError
@@ -94,14 +95,19 @@ class HourlyRefreshLoop:
         async with self._lock:
             self.status.running = True
             self.status.last_started_at = datetime.now(timezone.utc)
+            cancelled = Event()
             try:
                 window = parse_window(since=window_override or self.window)
 
                 def fetch_all():
                     with SOURCE_FETCH_SLOTS:
-                        return generate_changes(window, None, 500, owner_id=None)
+                        return generate_changes(window, None, 500, owner_id=None, cancelled=cancelled)
 
                 result = await asyncio.to_thread(fetch_all)
+            except asyncio.CancelledError:
+                # Cancelling to_thread leaves its worker alive until it returns.
+                cancelled.set()
+                raise
             except Exception as exc:
                 self.status.last_change_count = 0
                 self.status.last_errors = []

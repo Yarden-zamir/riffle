@@ -1,5 +1,6 @@
 import asyncio
 import json
+import shutil
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
@@ -9,6 +10,7 @@ from tempfile import TemporaryDirectory
 from threading import Event
 from unittest.mock import Mock
 
+import duckdb
 import pytest
 from fastapi.testclient import TestClient
 from test_api_profiles import api_env as api_env  # noqa: PLC0414
@@ -17,6 +19,7 @@ from test_api_profiles import seed_change
 from riffle import store
 from riffle.api import create_app
 from riffle.models import ChangeUpdate
+from riffle.operations import serve_operations
 from riffle.plugins.rss_atom import RssAtomPlugin
 from riffle.refresh import HourlyRefreshLoop
 
@@ -119,7 +122,7 @@ def test_hourly_refresh_waits_for_manual_pass_and_keeps_its_window(monkeypatch):
     started, finish = Event(), Event()
     windows = []
 
-    def generate(window, *args, owner_id):
+    def generate(window, *args, owner_id, cancelled):
         assert owner_id is None
         windows.append(window.end - window.start)
         started.set()
@@ -139,3 +142,67 @@ def test_hourly_refresh_waits_for_manual_pass_and_keeps_its_window(monkeypatch):
 
     asyncio.run(overlap())
     assert windows == [timedelta(days=1), timedelta(days=30)]
+
+
+def test_shutdown_closes_idle_and_refresh_clients_before_fetch_returns(
+    api_env, monkeypatch
+):
+    seed_change("github:1")
+    seed_change("github:2")
+    started, finish = Event(), Event()
+    fetched = []
+    upsert = Mock()
+    monkeypatch.setattr("riffle.service.upsert_changes", upsert)
+
+    def fetch(self, source, window):
+        fetched.append(source.id)
+        started.set()
+        assert finish.wait(5)
+        return []
+
+    monkeypatch.setattr(RssAtomPlugin, "fetch", fetch)
+
+    async def shutdown(path):
+        loop = HourlyRefreshLoop(3600, "30d")
+        try:
+            async with serve_operations(loop):
+                idle, first = await asyncio.open_unix_connection(path)
+                refresh, second = await asyncio.open_unix_connection(path)
+                second.write(b"refresh 7d\n")
+                await second.drain()
+                assert await asyncio.to_thread(started.wait, 3)
+            assert not path.exists()
+            assert not loop.status.running
+            assert await idle.read() == await refresh.read() == b""
+            for writer in (first, second):
+                writer.close()
+                await writer.wait_closed()
+        finally:
+            finish.set()
+
+    with TemporaryDirectory(dir="/tmp") as folder:
+        path = Path(folder) / "ops.sock"
+        monkeypatch.setenv("RIFFLE_OPS_SOCKET", str(path))
+        asyncio.run(asyncio.wait_for(shutdown(path), 3))
+    assert len(fetched) == 1
+    upsert.assert_not_called()
+
+
+def test_manual_restore_starts_with_the_export_and_no_old_wal(api_env, tmp_path):
+    change = seed_change("github:1")
+    backup = store.export_database()
+    store.delete_source(change.source_id, owner_id="github:1")
+    live = tmp_path / "riffle.duckdb"
+    wal = live.with_suffix(".duckdb.wal")
+    wal.write_bytes(b"unrelated WAL")
+    with duckdb.connect(str(backup), read_only=True) as db:
+        assert db.execute("SELECT count(*) FROM changes").fetchone() == (1,)
+    previous = tmp_path / "previous"
+    previous.mkdir()
+    for file in (live, wal):
+        file.rename(previous / file.name)
+    shutil.copy2(backup, live)
+    with TestClient(create_app()):
+        assert store.get_change(change.id, owner_id="github:1") == change
+        store.delete_source(change.source_id, owner_id="github:1")
+        assert store.list_changes(owner_id="github:1") == []

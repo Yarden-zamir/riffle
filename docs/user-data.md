@@ -11,7 +11,7 @@ It does not certify implementation, tests, migration execution, or deployment.
 - One process owns the database. It serializes database transactions and performs network fetches outside the database lock.
 - The deployment uses one app container and one Uvicorn worker with a persistent data mount.
 - Before any worker or replica increase, revisit the storage model. Do not run the CLI against the live database.
-- The [kitshn recovery copy](../kitshn.md#recovery) contains all owners and access records. Treat it as private. A later deletion or revocation does not change an older copy.
+- The [manual recovery copy](../kitshn.md#recovery) contains all owners and access records. It stays private on disk until an operator replaces or removes it. A later deletion or revocation does not change an older copy. Reapply both before you reopen access after recovery.
 - Data survives restarts and deploys. No automatic expiry applies, including for anonymous owners.
 - Time windows filter feed results and source fetches. They never delete older data.
 

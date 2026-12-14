@@ -40,13 +40,31 @@ kitshn do "$CARD" export
 
 ## Recovery
 
-Confirm that the administrator enabled Kitshn backups. Allow disk space for the live database, the previous copy and a new copy.
-Kitshn calls the export before it backs up the data folder. A local export alone gives no off-machine protection.
-Start a backup with `kitshn op backup.run "{\"cardId\":\"$CARD\"}"`. Check for success with `kitshn op backup.list "{\"cardId\":\"$CARD\"}"`.
+Kitshn backups are off globally as of 14 December 2026. The manual export works only while `app` runs and can open DuckDB.
+The export gives no protection against disk loss. It stays indefinitely until another successful export replaces it or an operator removes it.
+Keep it private. It contains every owner's data, shares and access records. Allow space for the live database and two copies.
 
-For backups from this recipe, recover from the complete export. Older backups can lack that file.
+### Restore a Kitshn snapshot
 
-1. Block public traffic before a restore. Kitshn restarts the services after it restores the `data` path.
-2. Stop `app`. Keep the restored database and any WAL together in a separate private directory.
-3. Copy `${KITSHN_DATA_DIR}/data/riffle.backup.duckdb` to `${KITSHN_DATA_DIR}/data/riffle.duckdb`. Preserve file ownership and permissions. The live file can change during a backup. Kitshn does not promote the export on restore.
-4. Start `app` and check health, login, profiles and saved notes. Reconcile later deletions, share withdrawals and token revocations before you reopen traffic.
+Once the administrator enables backups, use `kitshn op backup.run "{\"cardId\":\"$CARD\"}"`.
+Check the result and mode with `kitshn op backup.list "{\"cardId\":\"$CARD\"}"`.
+Kitshn copies the data folder, pauses Compose for the final pass, then resumes it. Requests wait during the pause.
+If all containers are stopped, Kitshn copies once. There is no dump hook. A snapshot can include an older export or none.
+
+1. Block traffic and outbound feed requests before recovery. Keep an independent record of deletions and revocations since the snapshot.
+2. In Backups, choose a successful `two-pass` snapshot. Use a `live` snapshot only if all containers were stopped throughout the backup.
+3. Choose **Restore…** and confirm. Kitshn saves the current state and replaces all recorded paths, including the `data` folder. Keep `data/riffle.duckdb` and any `data/riffle.duckdb.wal` from that same snapshot together.
+4. Kitshn starts Compose automatically after the swap, even if the app was stopped. DuckDB replays its log. The hourly refresh loop starts too. Kitshn never promotes the export.
+5. Check health, login, profiles and saved notes privately. Reapply later deletions, share withdrawals and agent token revocations before you allow traffic or feed requests.
+
+If the snapshot used a `dump` hook, the database and log can disagree.
+Keep that snapshot offline. Use only a verified export from it. If startup fails, keep traffic blocked and stop `app` before inspection.
+
+### Promote a manual export
+
+1. Block traffic and outbound fetches. Stop `app` and confirm that no process owns DuckDB. Do not run `export` over your recovery copy.
+2. Check the copy's date. Open `riffle.backup.duckdb` read-only with the app's DuckDB version. Check the expected profiles, sources and changes. Reject a corrupt or incomplete copy.
+3. In `${KITSHN_DATA_DIR}/data`, move `riffle.duckdb` and any `riffle.duckdb.wal` together to a separate private directory. Leave no old WAL at the destination.
+4. Copy the verified export to `riffle.duckdb` without a WAL. Preserve ownership and permissions. Start `app` and repeat the private checks and reconciliation above.
+
+If no valid copy exists, keep the originals and recover an earlier snapshot. Remove obsolete private copies after recovery.

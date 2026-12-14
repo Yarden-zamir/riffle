@@ -1,7 +1,6 @@
 import { action, compose, defineApp, param } from "kitshn";
 
 const ops = ["/app/.venv/bin/python", "-m", "riffle.operations"];
-const dump = [...ops, "export"];
 
 // kitshn v3: a Compose app on a machine labelled "docker", open to everyone through its Room on the map. Pull request
 // previews stay private. Its GitHub login stays inside the app (oauth2-proxy); the router service takes the place of
@@ -9,7 +8,6 @@ const dump = [...ops, "export"];
 export default defineApp(
   compose({
     previews: true,
-    backup: { service: "app", dump },
     actions: {
       status: action({
         title: "Show refresh status",
@@ -29,7 +27,7 @@ export default defineApp(
         title: "Export a DuckDB recovery copy",
         level: "control",
         service: "app",
-        run: () => dump,
+        run: () => [...ops, "export"],
       }),
     },
   }),

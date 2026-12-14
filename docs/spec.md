@@ -511,6 +511,8 @@ Query parameters:
 - One app container runs one Uvicorn worker. Database transactions serialize within that process; network fetches stay outside the database lock.
 - A control Action can start the same refresh loop with a one-day, seven-day or 30-day window. The hourly task keeps its configured window.
 - Only the app process exports the checkpoint under the store lock. The private control socket has no web route.
+- Shutdown cancels socket handlers and waits up to two seconds for connections to close. A fetch in progress can finish. The cancelled refresh skips the next source.
+- Kitshn uses its native paused pass for a running Compose app. A manual export stays separate and has no automatic expiry.
 - Revisit storage before multiple workers, replicas, or concurrent CLI database access.
 - `/data/riffle.duckdb` uses the persistent `${KITSHN_DATA_DIR}/data` mount. No separate database service is required.
 - Optional GitHub authentication uses `oauth2-proxy`. The app verifies its cookie through the internal auth endpoint and GitHub `/user`.
