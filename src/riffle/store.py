@@ -5,11 +5,13 @@ import json
 import logging
 import os
 import secrets
+import shutil
 import sqlite3
 from collections.abc import Iterator, Mapping
 from contextlib import closing, contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from threading import RLock
 from typing import Any
 from uuid import uuid4
@@ -289,6 +291,23 @@ def init_db(db_path: Path | None = None) -> Path:
                 connection.execute("ROLLBACK")
                 raise
     return path
+
+
+def export_database() -> Path:
+    """Publish only a complete checkpoint. All database connections use this lock."""
+    path = database_path()
+    target = path.with_suffix(".backup.duckdb")
+    with _LOCK:
+        if not path.is_file():
+            raise FileNotFoundError(path)
+        with duckdb.connect(str(path)) as connection:
+            connection.execute("CHECKPOINT")
+        with TemporaryDirectory(dir=path.parent) as folder:
+            temporary = Path(folder) / target.name
+            shutil.copyfile(path, temporary)
+            temporary.chmod(0o600)
+            temporary.replace(target)
+    return target
 
 
 @contextmanager

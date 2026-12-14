@@ -41,6 +41,7 @@ from riffle.network import (
     PublicFetchError,
     validate_source_config,
 )
+from riffle.operations import serve_operations
 from riffle.plugin import PluginConfigError, PluginManager
 from riffle.plugins.html_news import HtmlNewsPlugin
 from riffle.plugins.news_sitemap import NewsSitemapPlugin
@@ -157,7 +158,8 @@ def create_app() -> FastAPI:
             if HourlyRefreshLoop.enabled_from_env():
                 refresh_loop.start()
             try:
-                yield
+                async with serve_operations(refresh_loop):
+                    yield
             finally:
                 await refresh_loop.stop()
 

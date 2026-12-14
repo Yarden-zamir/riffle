@@ -361,8 +361,8 @@ Behavior:
 - The browser keeps up to 32 account/token/path-scoped read results in memory for 15 seconds. Writes, account changes, and explicit reloads invalidate them; late pre-invalidation reads cannot refill the cache.
 - GitHub identity lookup results are cached in process for 60 seconds by a token digest, up to 256 entries. Cookie validation still runs on every request; `/me` always revalidates with GitHub.
 - Public request handlers always pass the resolved owner to store and service calls. They never use a global default or `owner_id=None`.
-- Only internal scheduled refreshes can use the all-owner scope. Each write still uses the source owner.
-- Manual refresh and optional generation fetch enabled sources for the current owner and return changes, errors, and the window.
+- Only the internal refresh loop can use the all-owner scope. Each write still uses the source owner.
+- The public refresh and generation endpoints fetch enabled sources for the current owner and return changes, errors, and the window.
 - `GET /changes` reads stored changes only and excludes disabled sources, with or without a profile filter.
 - `GET /changes` hides dismissed changes unless `include_dismissed=true` is provided.
 - `GET /changes?saved=true` returns saved changes only.
@@ -509,6 +509,8 @@ Query parameters:
 
 - Embedded DuckDB 1.5.5 uses native `JSON`, `TIMESTAMPTZ`, and `BOOLEAN` columns, with sequences for source and change IDs.
 - One app container runs one Uvicorn worker. Database transactions serialize within that process; network fetches stay outside the database lock.
+- A control Action can start the same refresh loop with a one-day, seven-day or 30-day window. The hourly task keeps its configured window.
+- Only the app process exports the checkpoint under the store lock. The private control socket has no web route.
 - Revisit storage before multiple workers, replicas, or concurrent CLI database access.
 - `/data/riffle.duckdb` uses the persistent `${KITSHN_DATA_DIR}/data` mount. No separate database service is required.
 - Optional GitHub authentication uses `oauth2-proxy`. The app verifies its cookie through the internal auth endpoint and GitHub `/user`.

@@ -11,6 +11,7 @@ It does not certify implementation, tests, migration execution, or deployment.
 - One process owns the database. It serializes database transactions and performs network fetches outside the database lock.
 - The deployment uses one app container and one Uvicorn worker with a persistent data mount.
 - Before any worker or replica increase, revisit the storage model. Do not run the CLI against the live database.
+- The [kitshn recovery copy](../kitshn.md#recovery) contains all owners and access records. Treat it as private. A later deletion or revocation does not change an older copy.
 - Data survives restarts and deploys. No automatic expiry applies, including for anonymous owners.
 - Time windows filter feed results and source fetches. They never delete older data.
 
@@ -46,7 +47,7 @@ This migration is irreversible without an external copy. A SQLite-only release c
 - Profile rename updates source membership and its share link in the same transaction.
 - Disable preserves cached data and state but excludes the source from API feeds and all refresh paths.
 - Public requests pass the resolved owner explicitly. They never use a default owner or the store's `owner_id=None` scope.
-- Only internal scheduled refreshes use the all-owner scope. Public responses never expose cross-owner refresh details.
+- Only the internal refresh loop uses the all-owner scope. Public responses never expose cross-owner refresh details.
 
 ## Repository Feed Data
 
