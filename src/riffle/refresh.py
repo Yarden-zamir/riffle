@@ -4,6 +4,7 @@ import asyncio
 import os
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from threading import Event
 from typing import Any
 
 from riffle.models import GenerationError
@@ -37,6 +38,7 @@ class RefreshStatus:
     last_finished_at: datetime | None = None
     last_change_count: int = 0
     last_errors: list[GenerationError] = field(default_factory=list)
+    last_failed: bool = False
     last_message: str = "not started"
 
     def as_dict(self) -> dict[str, Any]:
@@ -46,6 +48,7 @@ class RefreshStatus:
             "last_finished_at": self.last_finished_at.isoformat() if self.last_finished_at else None,
             "last_change_count": self.last_change_count,
             "last_errors": [error.model_dump(mode="json") for error in self.last_errors],
+            "last_failed": self.last_failed,
             "last_message": self.last_message,
         }
 
@@ -85,29 +88,38 @@ class HourlyRefreshLoop:
         except asyncio.CancelledError:
             pass
 
-    async def refresh_once(self) -> None:
-        if self._lock.locked():
-            self.status.last_message = "skipped overlapping refresh"
-            return
+    async def refresh_once(self, window_override: str | None = None) -> bool:
+        # Manual requests skip overlaps. The hourly task waits so a short manual window never replaces its full pass.
+        if window_override is not None and self._lock.locked():
+            return False
         async with self._lock:
             self.status.running = True
             self.status.last_started_at = datetime.now(timezone.utc)
+            cancelled = Event()
             try:
-                window = parse_window(since=self.window)
+                window = parse_window(since=window_override or self.window)
 
                 def fetch_all():
                     with SOURCE_FETCH_SLOTS:
-                        return generate_changes(window, None, 500, owner_id=None)
+                        return generate_changes(window, None, 500, owner_id=None, cancelled=cancelled)
 
                 result = await asyncio.to_thread(fetch_all)
+            except asyncio.CancelledError:
+                # Cancelling to_thread leaves its worker alive until it returns.
+                cancelled.set()
+                raise
             except Exception as exc:
                 self.status.last_change_count = 0
                 self.status.last_errors = []
+                self.status.last_failed = True
                 self.status.last_message = f"refresh failed: {exc}"
+                return False
             else:
                 self.status.last_change_count = len(result.changes)
                 self.status.last_errors = result.errors
+                self.status.last_failed = bool(result.errors)
                 self.status.last_message = "refresh completed" if not result.errors else "refresh completed with source errors"
+                return not self.status.last_failed
             finally:
                 self.status.running = False
                 self.status.last_finished_at = datetime.now(timezone.utc)

@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+from asyncio import CancelledError
 from pathlib import Path
+from threading import Event
 
 from riffle.models import (
     DEFAULT_OWNER_ID,
@@ -20,6 +22,7 @@ def generate_changes(
     plugin_manager: PluginManager | None = None,
     *,
     owner_id: str | None = DEFAULT_OWNER_ID,
+    cancelled: Event | None = None,
 ) -> GenerationResult:
     """Use owner_id=None only for internal all-owner refreshes."""
     manager = plugin_manager or default_plugin_manager()
@@ -30,9 +33,13 @@ def generate_changes(
 
     errors: list[GenerationError] = []
     for source in sources:
+        if cancelled is not None and cancelled.is_set():
+            raise CancelledError
         try:
             plugin = manager.get(source.plugin)
             changes = plugin.fetch(source, window)
+            if cancelled is not None and cancelled.is_set():
+                raise CancelledError
             upsert_changes(source.id, changes, db_path=db_path, owner_id=source.owner_id)
         except Exception as exc:
             errors.append(

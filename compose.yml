@@ -13,6 +13,7 @@ services:
       KITSHN_LOG_DIR: ${KITSHN_LOG_DIR}
       KITSHN_SOCKET_DIR: ${KITSHN_SOCKET_DIR}
       KITSHN_DEFAULT_SOCKET: ${KITSHN_DEFAULT_SOCKET}
+      RIFFLE_OPS_SOCKET: /run/riffle-ops.sock
       RIFFLE_DATA_DIR: /data
       RIFFLE_DB: /data/riffle.duckdb
       RIFFLE_AUTH_ENABLED: ${RIFFLE_AUTH_ENABLED:-false}
