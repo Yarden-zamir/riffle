@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import time
 from dataclasses import dataclass
+from typing import Literal
 from uuid import UUID
 
 import httpx
@@ -14,6 +15,10 @@ from riffle.models import AgentScope, utc_now
 
 AGENT_TOKEN_PREFIX = "clg_"
 
+# The level names of kitshn: view reads, use also changes data, control also manages access and imports.
+type Level = Literal["view", "use", "control"]
+_SCOPE_LEVELS: dict[AgentScope, Level] = {"read": "view", "write": "use"}
+
 
 class GitHubUser(BaseModel):
     id: int = Field(strict=True, gt=0)
@@ -22,11 +27,14 @@ class GitHubUser(BaseModel):
 
 @dataclass(frozen=True)
 class Identity:
+    """Who calls (`caller_id`), whose data they reach (`owner_id`) and what they may do there (`level`)."""
+
+    caller_id: str
     owner_id: str
     login: str | None
-    anonymous_owner: str | None
+    level: Level
+    anonymous_owner: str | None = None
     agent_token_id: int | None = None
-    agent_scope: AgentScope | None = None
 
     @property
     def authenticated(self) -> bool:
@@ -69,7 +77,7 @@ def _bearer_agent_token(request: Request) -> str | None:
     return value
 
 
-def _agent_identity(request: Request) -> Identity | None:
+def _agent_caller(request: Request) -> Identity | None:
     token = _bearer_agent_token(request)
     if token is None:
         return None
@@ -78,18 +86,100 @@ def _agent_identity(request: Request) -> Identity | None:
     agent = store.resolve_agent_token(hash_secret(token), utc_now()) if token.isascii() else None
     if agent is None:
         raise HTTPException(401, "The agent token is unknown, revoked, or expired. Run riffle auth login.")
+    return Identity(
+        caller_id=f"agent-token:{agent.id}",
+        owner_id=agent.owner_id,
+        login=agent.login,
+        level=_SCOPE_LEVELS[agent.scope],
+        agent_token_id=agent.id,
+    )
+
+
+def _github_user(request: Request) -> GitHubUser:
+    """The GitHub user behind the session cookie, which oauth2-proxy and GitHub both confirm."""
+    if not request.app.state.auth_enabled:
+        raise HTTPException(401, "GitHub authentication is disabled")
+    client: httpx.Client = request.app.state.auth_client
+    try:
+        response = client.get(
+            f"{request.app.state.oauth2_proxy_url}/auth/auth",
+            headers={"Cookie": request.headers.get("cookie", "")},
+        )
+        if response.status_code == 401:
+            raise HTTPException(401, "GitHub session expired; sign in again")
+        if response.status_code != 202:
+            raise HTTPException(503, "Authentication service unavailable")
+        token = response.headers.get("X-Auth-Request-Access-Token")
+        if not token:
+            raise HTTPException(503, "Authentication service did not provide an identity token")
+        # The proxy still validates every cookie. Cache only the token's verified identity.
+        cache = getattr(request.app.state, "github_identity_cache", None)
+        if cache is None:
+            cache = {}
+            request.app.state.github_identity_cache = cache
+        key = (id(client), hashlib.sha256(token.encode()).hexdigest())
+        cached = cache.get(key)
+        if request.url.path != "/me" and cached and cached[0] > time.monotonic():
+            return cached[1]
+        github = client.get(
+            "https://api.github.com/user",
+            headers={
+                "Authorization": f"Bearer {token}",
+                "Accept": "application/vnd.github+json",
+                "X-GitHub-Api-Version": "2022-11-28",
+            },
+        )
+        if github.status_code == 401:
+            raise HTTPException(401, "GitHub session expired; sign in again")
+        if github.status_code != 200:
+            raise HTTPException(503, "GitHub identity service unavailable")
+        user = GitHubUser.model_validate(github.json())
+        if len(cache) >= 256:
+            cache.clear()
+        cache[key] = (time.monotonic() + 60, user)
+        return user
+    except (httpx.HTTPError, ValidationError, ValueError):
+        raise HTTPException(503, "Could not verify GitHub identity") from None
+
+
+def _browser_caller(request: Request) -> Identity | None:
+    anonymous = anonymous_owner(request.headers.get("X-Anonymous-Token"))
+    # A rejected login never falls back to the anonymous owner.
+    if _has_session_cookie(request):
+        user = _github_user(request)
+        owner = f"github:{user.id}"
+        return Identity(caller_id=owner, owner_id=owner, login=user.login, level="control", anonymous_owner=anonymous)
+    if anonymous is None:
+        return None
+    return Identity(caller_id=anonymous, owner_id=anonymous, login=None, level="control", anonymous_owner=anonymous)
+
+
+def request_caller(request: Request) -> Identity:
+    """The one place that decides who calls. A new kind of sign-in adds its own function here."""
+    caller = _agent_caller(request) or _browser_caller(request)
+    if caller is None:
+        raise HTTPException(401, "A browser identity or GitHub session is required")
     expected = request.headers.get("X-Riffle-Owner")
-    if expected is not None and expected != agent.owner_id:
+    if expected is not None and expected != caller.owner_id:
         raise HTTPException(412, "The active account changed")
-    return Identity(agent.owner_id, agent.login, None, agent.id, agent.scope)
+    # A browser can change its account between two requests. A token cannot, so it needs no owner header.
+    if expected is None and caller.agent_token_id is None and request.url.path != "/me":
+        raise HTTPException(412, "Resolve the account through /me before access")
+    return caller
+
+
+def request_identity(request: Request) -> Identity:
+    caller = request_caller(request)
+    if caller.level == "view" and request.method not in {"GET", "HEAD"}:
+        raise HTTPException(403, "This agent token can only read. Run riffle auth login --write for write access.")
+    return caller
 
 
 def agent_identity(request: Request) -> Identity:
     """Identity for routes that act on the agent token of the request."""
-    agent = _agent_identity(request)
-    if agent is None:
+    if _bearer_agent_token(request) is None:
         raise HTTPException(401, "An agent token is required")
-    return agent
+    return request_caller(request)
 
 
 def browser_identity(request: Request) -> Identity:
@@ -105,70 +195,3 @@ def github_browser_identity(request: Request) -> Identity:
     if not identity.authenticated:
         raise HTTPException(403, "Sign in with GitHub to manage agent access")
     return identity
-
-
-def request_identity(request: Request) -> Identity:
-    agent = _agent_identity(request)
-    if agent is not None:
-        if request.method not in {"GET", "HEAD"} and agent.agent_scope != "write":
-            raise HTTPException(403, "This agent token can only read. Run riffle auth login --write for write access.")
-        return agent
-    anonymous = anonymous_owner(request.headers.get("X-Anonymous-Token"))
-    login = None
-    owner = anonymous
-    # A rejected login never falls back to anonymous writes.
-    if _has_session_cookie(request):
-        if not request.app.state.auth_enabled:
-            raise HTTPException(401, "GitHub authentication is disabled")
-        client: httpx.Client = request.app.state.auth_client
-        try:
-            response = client.get(
-                f"{request.app.state.oauth2_proxy_url}/auth/auth",
-                headers={"Cookie": request.headers.get("cookie", "")},
-            )
-            if response.status_code == 401:
-                raise HTTPException(401, "GitHub session expired; sign in again")
-            if response.status_code != 202:
-                raise HTTPException(503, "Authentication service unavailable")
-            token = response.headers.get("X-Auth-Request-Access-Token")
-            if not token:
-                raise HTTPException(
-                    503, "Authentication service did not provide an identity token"
-                )
-            # The proxy still validates every cookie. Cache only the token's verified identity.
-            cache = getattr(request.app.state, "github_identity_cache", None)
-            if cache is None:
-                cache = {}
-                request.app.state.github_identity_cache = cache
-            key = (id(client), hashlib.sha256(token.encode()).hexdigest())
-            cached = cache.get(key)
-            if request.url.path != "/me" and cached and cached[0] > time.monotonic():
-                user = cached[1]
-            else:
-                github = client.get(
-                    "https://api.github.com/user",
-                    headers={
-                        "Authorization": f"Bearer {token}",
-                        "Accept": "application/vnd.github+json",
-                        "X-GitHub-Api-Version": "2022-11-28",
-                    },
-                )
-                if github.status_code == 401:
-                    raise HTTPException(401, "GitHub session expired; sign in again")
-                if github.status_code != 200:
-                    raise HTTPException(503, "GitHub identity service unavailable")
-                user = GitHubUser.model_validate(github.json())
-                if len(cache) >= 256:
-                    cache.clear()
-                cache[key] = (time.monotonic() + 60, user)
-        except (httpx.HTTPError, ValidationError, ValueError):
-            raise HTTPException(503, "Could not verify GitHub identity") from None
-        owner, login = f"github:{user.id}", user.login
-    if owner is None:
-        raise HTTPException(401, "A browser identity or GitHub session is required")
-    expected = request.headers.get("X-Riffle-Owner")
-    if expected is not None and expected != owner:
-        raise HTTPException(412, "The active account changed")
-    if request.url.path != "/me" and expected is None:
-        raise HTTPException(412, "Resolve the account through /me before access")
-    return Identity(owner, login, anonymous)
