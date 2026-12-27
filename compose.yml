@@ -36,7 +36,8 @@ services:
       retries: 5
 
   oauth2-proxy:
-    profiles: [github-auth]
+    # Runs only where RIFFLE_AUTH_ENABLED has a value: 0 becomes 01. kitshn refuses COMPOSE_PROFILES in a deploy.
+    scale: 0${RIFFLE_AUTH_ENABLED:+1}
     image: quay.io/oauth2-proxy/oauth2-proxy:v7.15.4
     command:
       - --http-address=0.0.0.0:4180
@@ -60,7 +61,7 @@ services:
       - --cookie-refresh=0
       - --upstream=static://202
     environment:
-      # Compose interpolates disabled profiles too. oauth2-proxy rejects empty credentials at startup.
+      # Compose fills these in without a login too. oauth2-proxy rejects empty credentials at startup.
       OAUTH2_PROXY_CLIENT_ID: ${OAUTH2_PROXY_CLIENT_ID:-}
       OAUTH2_PROXY_CLIENT_SECRET: ${OAUTH2_PROXY_CLIENT_SECRET:-}
       OAUTH2_PROXY_COOKIE_SECRET: ${OAUTH2_PROXY_COOKIE_SECRET:-}
