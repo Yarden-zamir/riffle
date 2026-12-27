@@ -98,8 +98,8 @@ Startup imports an existing `riffle.db` when `riffle.duckdb` does not exist.
 After success, it deletes the SQLite file and its journal files without a backup.
 Stop old app processes before this migration. A SQLite-only release cannot use the migrated database.
 
-GitHub authentication uses the optional `github-auth` Compose profile.
-Production requires `COMPOSE_PROFILES=github-auth`, `RIFFLE_AUTH_ENABLED=true`, and OAuth credentials.
+GitHub authentication uses the optional `oauth2-proxy` service, which runs when `RIFFLE_AUTH_ENABLED` has a value.
+Production requires `RIFFLE_AUTH_ENABLED=true` and OAuth credentials.
 The API verifies proxy cookies and resolves numeric GitHub account IDs. Verify a real OAuth login before production use.
 The proxy accepts any GitHub user; inbound identity headers never establish an account.
 
