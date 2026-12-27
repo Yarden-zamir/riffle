@@ -14,6 +14,7 @@ This repository deploys with [kitshn v3](https://kitshn.yarden-zamir.com).
 - Variables: `KITSHN_RIFFLE_AUTH_ENABLED`, `KITSHN_OAUTH2_PROXY_CLIENT_ID`, and optional `KITSHN_RIFFLE_PUBLIC_ORIGIN`, `KITSHN_RIFFLE_CORS_ORIGINS`.
 - Secrets: `KITSHN_OAUTH2_PROXY_CLIENT_SECRET`, `KITSHN_OAUTH2_PROXY_COOKIE_SECRET` (URL-safe base64).
 - Prod login needs `RIFFLE_AUTH_ENABLED=true` and the OAuth credentials. Leave it unset for a preview without login. Set no `COMPOSE_*` variable: kitshn refuses the deploy.
+- Never use `kitshn rollback` for prod. The release starts without the variables and secrets of GitHub, so a release from before 27 December 2026 comes up without `oauth2-proxy`. Revert the commit on `main` instead, and keep the `scale` line of `oauth2-proxy`.
 - Sign-in uses the GitHub App `riffle-yarden-zamir`, made through the manifest flow. Its callback URL is `https://riffle.yarden-zamir.com/auth/callback`, and it has the account permission Email addresses: read, which oauth2-proxy needs.
 - Turn off "Expire user authorization tokens" in the GitHub App settings. The proxy never refreshes a token (`--cookie-refresh=0`), and the app checks each token against GitHub `/user`. With expiring tokens, readers sign in again after 8 hours.
 - `changelorg.yarden-zamir.com`, the old name, is a kitshn redirect address of this card: a 308 to the same path on `riffle.yarden-zamir.com`.
