@@ -69,8 +69,8 @@ def github_session(client: TestClient, user_id: int = 12345, login: str = "octo"
             client.cookies.clear()
 
 
-def start(agent: TestClient, name: str = "Claude on test") -> dict:
-    response = agent.post("/agent/device", json={"client_name": name}, headers=MUTATION)
+def start(agent: TestClient, name: str = "Claude on test", scope: str = "read") -> dict:
+    response = agent.post("/agent/device", json={"client_name": name, "scope": scope}, headers=MUTATION)
     assert response.status_code == 201, response.text
     return response.json()
 
@@ -83,8 +83,8 @@ def bearer(token: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {token}"}
 
 
-def approved_token(browser: TestClient, agent: TestClient, clock: Clock, user_id: int = 12345) -> str:
-    device = start(agent)
+def approved_token(browser: TestClient, agent: TestClient, clock: Clock, user_id: int = 12345, scope: str = "read") -> str:
+    device = start(agent, scope=scope)
     with github_session(browser, user_id) as headers:
         assert browser.post(f"/agent/device/{device['user_code']}/approve", headers=headers).status_code == 200
     clock.advance(seconds=5)
@@ -373,18 +373,28 @@ def test_each_kind_of_caller_has_one_stable_id_and_level(browser: TestClient, ag
         return {}
 
     # Before the frontend mount, which takes every other path.
-    browser.app.router.routes.insert(0, APIRoute("/test-caller", record, methods=["GET"]))
+    browser.app.router.routes.insert(0, APIRoute("/test-caller", record, methods=["GET", "POST"]))
+
+    def caller(client: TestClient, headers: dict[str, str]) -> auth.Identity:
+        """Asks twice with different methods, because one answer cannot show that the ID is stable."""
+        seen.clear()
+        assert client.get("/test-caller", headers=headers).status_code == 200
+        assert client.post("/test-caller", headers={**headers, **MUTATION}).status_code == 200
+        assert seen[0] == seen[1]
+        return seen[0]
+
     with github_session(browser) as headers:
-        assert browser.get("/test-caller", headers=headers).status_code == 200
+        github = caller(browser, headers)
     anonymous = str(uuid4())
     owner = auth.anonymous_owner(anonymous)
-    assert browser.get("/test-caller", headers={"X-Anonymous-Token": anonymous, "X-Riffle-Owner": owner}).status_code == 200
-    token = approved_token(browser, agent, clock)
-    assert agent.get("/test-caller", headers=bearer(token)).status_code == 200
+    visitor = caller(browser, {"X-Anonymous-Token": anonymous, "X-Riffle-Owner": owner})
+    reader = caller(agent, bearer(approved_token(browser, agent, clock)))
+    writer = caller(agent, bearer(approved_token(browser, agent, clock, scope="write")))
 
-    github, visitor, reader = seen
     assert (github.caller_id, github.owner_id, github.level) == ("github:12345", "github:12345", "control")
     assert (visitor.caller_id, visitor.owner_id, visitor.level) == (owner, owner, "control")
     # An agent is a caller of its own and reaches the data of the person who approved it.
     assert (reader.caller_id, reader.owner_id, reader.level) == (f"agent-token:{reader.agent_token_id}", "github:12345", "view")
+    assert (writer.caller_id, writer.owner_id, writer.level) == (f"agent-token:{writer.agent_token_id}", "github:12345", "use")
+    assert reader.caller_id != writer.caller_id
     assert browser.get("/test-caller").status_code == 401
