@@ -2,10 +2,13 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from uuid import uuid4
 
 import duckdb
 import httpx
 import pytest
+from fastapi import Request
+from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 from test_api_profiles import api_env as api_env  # noqa: PLC0414
 from test_api_profiles import owner_headers, seed_change
@@ -360,3 +363,28 @@ def test_device_start_rejects_unknown_scopes(agent: TestClient) -> None:
     for scope in ["admin", "", "READ"]:
         response = agent.post("/agent/device", json={"client_name": "agent", "scope": scope}, headers=MUTATION)
         assert response.status_code == 422
+
+
+def test_each_kind_of_caller_has_one_stable_id_and_level(browser: TestClient, agent: TestClient, clock: Clock) -> None:
+    seen: list[auth.Identity] = []
+
+    def record(request: Request) -> dict[str, str]:
+        seen.append(auth.request_caller(request))
+        return {}
+
+    # Before the frontend mount, which takes every other path.
+    browser.app.router.routes.insert(0, APIRoute("/test-caller", record, methods=["GET"]))
+    with github_session(browser) as headers:
+        assert browser.get("/test-caller", headers=headers).status_code == 200
+    anonymous = str(uuid4())
+    owner = auth.anonymous_owner(anonymous)
+    assert browser.get("/test-caller", headers={"X-Anonymous-Token": anonymous, "X-Riffle-Owner": owner}).status_code == 200
+    token = approved_token(browser, agent, clock)
+    assert agent.get("/test-caller", headers=bearer(token)).status_code == 200
+
+    github, visitor, reader = seen
+    assert (github.caller_id, github.owner_id, github.level) == ("github:12345", "github:12345", "control")
+    assert (visitor.caller_id, visitor.owner_id, visitor.level) == (owner, owner, "control")
+    # An agent is a caller of its own and reaches the data of the person who approved it.
+    assert (reader.caller_id, reader.owner_id, reader.level) == (f"agent-token:{reader.agent_token_id}", "github:12345", "view")
+    assert browser.get("/test-caller").status_code == 401

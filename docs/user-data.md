@@ -127,6 +127,20 @@ This migration is irreversible without an external copy. A SQLite-only release c
 - Logs must exclude raw anonymous tokens, OAuth tokens, agent tokens, device codes, and session cookies.
 - The proxy session cookie lasts 30 days through `--cookie-expire=720h`. Cookie refresh stays off, so the session ends 30 days after sign-in.
 
+## Callers and Levels
+
+`request_caller` in [auth.py](../src/riffle/auth.py) is the only place that decides who sends a request. It returns a stable caller ID, the owner whose data the caller reaches, and a level with the names of kitshn.
+
+| Caller | Caller ID | Owner | Level |
+| --- | --- | --- | --- |
+| Browser with a GitHub session | `github:<id>` | The same | `control` |
+| Browser without a session | `anon:<sha256>` | The same | `control` |
+| Agent token with scope `write` | `agent-token:<id>` | The approving GitHub owner | `use` |
+| Agent token with scope `read` | `agent-token:<id>` | The approving GitHub owner | `view` |
+
+- `view` permits `GET` and `HEAD`. `use` also permits the other methods. [Agent Access](#agent-access) 9 and 14 list the routes that stay with a browser.
+- The owner ID never depends on how a person signs in. A new sign-in method must map to the existing owner.
+
 ## Agent Access
 
 Agents and scripts read account data with an agent token. The device flow of RFC 8628 issues the token after an explicit approval in a signed-in browser.
